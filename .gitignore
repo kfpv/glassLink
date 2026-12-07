@@ -1,0 +1,94 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode / SwiftPM (in case an .xcodeproj or Package.swift is added later)
+DerivedData/
+.xcode/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+.build/
+.swiftpm/
+*.dSYM/
+*.o
+*.a
+
+# Local build outputs (produced by App/tools/build_app.py)
+build/
+installers/*.pkg
+*.pkg
+*.dmg
+*.app
+*.driver/
+*.systemextension/
+gamma-helper
+incremental-build.json
+incremental-build.lock
+
+# Benchmark / measurement outputs (large generated data, logs, traces)
+/measurements/
+*.csv
+*.stack.txt
+receiver-timings*.csv
+sender-timings*.csv
+
+# Local backups (contain .app bundles)
+/backups/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env/
+
+/vendor/
+
+# Local bench / probe experiments (single-machine, hardcoded hosts/paths)
+/bench_*.py
+/capture_bench.m
+/pack_bench.m
+/render_bench.m
+/codec_bench.c
+/decode_bench.c
+/transport_bench.c
+/receiver_probe.c
+/sender_probe.c
+/clock_probe.py
+/analyze_latency.py
+/measure.py
+/MotionProbe.swift
+/transport_nw.swift
+
+# Manual hardware test scripts (SSH/Thunderbolt against local test machines)
+/App/tests/
+
+# Docs (temporarily ignored except READMEs — remove when ready to track)
+*.md
+!README.md
+!readme.md
+!Readme.md
+!/THIRD_PARTY.md
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Signing secrets (certs/keys must never be committed)
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.p8
+.env
+.env.*
+*.key
+secrets/
+
+# Agent worktrees
+/.claude/worktrees/

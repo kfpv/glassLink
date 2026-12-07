@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.kfpv.glasslink.app</string>
+<key>CFBundleName</key><string>glassLink</string>
+<key>CFBundleExecutable</key><string>glasslink</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSBonjourServices</key><array><string>_glasslink-wired._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to your iMac display.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Send your extended desktop to your iMac.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Make the iMac discoverable for Bluetooth pairing when you request it.</string>
+<key>NSCameraUsageDescription</key><string>Share your iMac camera with your MacBook.</string>
+<key>NSMicrophoneUsageDescription</key><string>Share your iMac microphone with your MacBook.</string>
+<key>NSSystemExtensionUsageDescription</key><string>Make the iMac camera available to MacBook apps.</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSUIElement</key><true/>
+</dict></plist>

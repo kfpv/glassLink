@@ -1,0 +1,330 @@
+--- a/libavcodec/vulkan_prores.c
++++ b/libavcodec/vulkan_prores.c
+@@ -51,6 +51,7 @@
+     FFVulkanShader idct;
+ 
+     AVRefStructPool *metadata_pool;
++    AVRefStructPool *packet_pool;
+ } ProresVulkanDecodeContext;
+ 
+ typedef struct ProresVkParameters {
+@@ -70,6 +71,14 @@
+     uint8_t  bottom_field;
+ } ProresVkParameters;
+ 
++// Isolated probe option: preserve 64 lanes while varying the slice layout.
++static unsigned iml_vld_width(void)
++{
++    const char *value = getenv("IMACLINK_VK_VLD_WIDTH");
++    unsigned width = value ? atoi(value) : 8;
++    return width == 4 || width == 8 || width == 16 || width == 32 || width == 64 ? width : 8;
++}
++
+ static int vk_prores_start_frame(AVCodecContext          *avctx,
+                                  const AVBufferRef       *buffer_ref,
+                                  av_unused const uint8_t *buffer,
+@@ -99,6 +108,7 @@
+         RET(ff_vk_host_map_buffer(&ctx->s, &vp->slices_buf, buffer_ref->data,
+                                   VK_WHOLE_SIZE, buffer_ref,
+                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
++                                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT));
+ 
+     /* Allocate metadata buffer */
+@@ -165,6 +175,7 @@
+     VkImageMemoryBarrier2 img_bar[AV_NUM_DATA_POINTERS];
+     VkBufferMemoryBarrier2 buf_bar[2];
+     int nb_img_bar = 0, nb_buf_bar = 0, nb_imgs, i, err;
++    VkQueryPool timing_pool = VK_NULL_HANDLE;
+     const AVPixFmtDescriptor *pix_desc;
+ 
+     if (!pp->slice_num)
+@@ -207,10 +218,39 @@
+         }
+     }
+ 
++    err = ff_vk_flush_buffer(&ctx->s, metadata, 0, VK_WHOLE_SIZE, 1);
++    if (err < 0)
++        return err;
++
+     FFVkExecContext *exec = ff_vk_exec_get(&ctx->s, &ctx->exec_pool);
+     err = ff_vk_exec_start(&ctx->s, exec);
+     if (err < 0)
+         return err;
++
++    if (getenv("IMACLINK_VK_LOCAL_PACKET")) {
++        FFVkBuffer *local_packet = NULL;
++        size_t upload_size = FFALIGN(pp->bitstream_size + AV_INPUT_BUFFER_PADDING_SIZE, 4);
++        RET(ff_vk_get_pooled_buffer(&ctx->s, &pv->packet_pool, &local_packet,
++                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
++                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT |
++                                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
++                                   NULL, upload_size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
++        pd.slice_data = local_packet->address;
++        VkBufferCopy copy = { .srcOffset = slice_data->virtual_offset,
++                              .dstOffset = 0, .size = upload_size };
++        vk->CmdCopyBuffer(exec->buf, slice_data->buf, local_packet->buf, 1, &copy);
++        ff_vk_buf_barrier(buf_bar[nb_buf_bar++], local_packet,
++                          COPY_BIT, TRANSFER_WRITE_BIT, NONE_KHR,
++                          COMPUTE_SHADER_BIT, SHADER_READ_BIT, NONE_KHR,
++                          0, VK_WHOLE_SIZE);
++        vk->CmdPipelineBarrier2(exec->buf, &(VkDependencyInfo) {
++            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++            .pBufferMemoryBarriers = buf_bar,
++            .bufferMemoryBarrierCount = nb_buf_bar,
++        });
++        nb_buf_bar = 0;
++        ff_vk_exec_move_dep_refstruct(&ctx->s, exec, &local_packet);
++    }
+ 
+     /* Prepare deps */
+     RET(ff_vk_exec_add_dep_frame(&ctx->s, exec, f,
+@@ -281,6 +321,19 @@
+     });
+     nb_img_bar = nb_buf_bar = 0;
+ 
++    PFN_vkCmdWriteTimestamp write_timestamp = NULL;
++    if (getenv("IMACLINK_VK_STAGE_TIMING")) {
++        write_timestamp = (PFN_vkCmdWriteTimestamp)ctx->s.hwctx->get_proc_addr(ctx->s.hwctx->inst, "vkCmdWriteTimestamp");
++        VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++            .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 3 };
++        if (!write_timestamp || vk->CreateQueryPool(ctx->s.hwctx->act_dev, &qi, NULL, &timing_pool) != VK_SUCCESS) {
++            err = AVERROR_EXTERNAL;
++            goto fail;
++        }
++        vk->CmdResetQueryPool(exec->buf, timing_pool, 0, 3);
++        write_timestamp(exec->buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing_pool, 0);
++    }
++
+     /* Entropy decode */
+     ff_vk_shader_update_desc_buffer(&ctx->s, exec, &pv->vld,
+                                     0, 0, 0,
+@@ -305,9 +358,12 @@
+                                    VK_SHADER_STAGE_COMPUTE_BIT,
+                                    0, sizeof(pd), &pd);
+ 
+-    vk->CmdDispatch(exec->buf, AV_CEIL_RSHIFT(pr->slice_count / pr->mb_height, 3),
+-                    AV_CEIL_RSHIFT(pr->mb_height, 3),
++    unsigned vld_width = iml_vld_width(), vld_height = 64 / vld_width;
++    vk->CmdDispatch(exec->buf, (pr->slice_count / pr->mb_height + vld_width - 1) / vld_width,
++                    (pr->mb_height + vld_height - 1) / vld_height,
+                     3 + !!pr->alpha_info);
++
++    if (timing_pool) write_timestamp(exec->buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing_pool, 1);
+ 
+     /* Synchronize vld and idct shaders */
+     ff_vk_frame_barrier(&ctx->s, exec, f, img_bar, &nb_img_bar,
+@@ -355,13 +411,25 @@
+ 
+     vk->CmdDispatch(exec->buf, AV_CEIL_RSHIFT(pr->mb_width, 1), pr->mb_height, 3);
+ 
++    if (timing_pool) write_timestamp(exec->buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timing_pool, 2);
++
+     err = ff_vk_exec_submit(&ctx->s, exec);
+     if (err < 0)
+-        return err;
+-
++        goto fail;
++
++    if (timing_pool) {
++        uint64_t t[3];
++        VkResult result = vk->GetQueryPoolResults(ctx->s.hwctx->act_dev, timing_pool, 0, 3,
++            sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
++        if (result == VK_SUCCESS) fprintf(stderr, "GPU_STAGE entropy_ms=%.6f idct_ms=%.6f\n",
++            (t[1]-t[0])*ctx->s.props.properties.limits.timestampPeriod/1e6,
++            (t[2]-t[1])*ctx->s.props.properties.limits.timestampPeriod/1e6);
++        vk->DestroyQueryPool(ctx->s.hwctx->act_dev, timing_pool, NULL);
++    }
+     return 0;
+ 
+ fail:
++    if (timing_pool) vk->DestroyQueryPool(ctx->s.hwctx->act_dev, timing_pool, NULL);
+     ff_vk_exec_discard(&ctx->s, exec);
+     return err;
+ }
+@@ -390,7 +458,7 @@
+ 
+     ff_vk_shader_load(shd,
+                       VK_SHADER_STAGE_COMPUTE_BIT, sl,
+-                      (uint32_t []) { 8, 8, 1 }, 0);
++                      (uint32_t []) { iml_vld_width(), 64 / iml_vld_width(), 1 }, 0);
+ 
+     ff_vk_shader_add_push_const(shd, 0, sizeof(ProresVkParameters),
+                                 VK_SHADER_STAGE_COMPUTE_BIT);
+@@ -412,6 +480,7 @@
+     };
+     ff_vk_shader_add_descriptor_set(s, shd, desc_set, 3, 0);
+ 
++    av_log(avctx, AV_LOG_WARNING, "iMacLink probe: linking entropy shader\n");
+     RET(ff_vk_shader_link(s, shd,
+                           ff_prores_vld_comp_spv_data,
+                           ff_prores_vld_comp_spv_len, "main"));
+@@ -419,7 +488,7 @@
+     RET(ff_vk_shader_register_exec(s, pool, shd));
+ 
+ fail:
+-    return 0;
++    return err;
+ }
+ 
+ static int init_idct_shader(AVCodecContext *avctx, FFVulkanContext *s,
+@@ -467,6 +536,7 @@
+     };
+     ff_vk_shader_add_descriptor_set(s, shd, desc_set, 3, 0);
+ 
++    av_log(avctx, AV_LOG_WARNING, "iMacLink probe: linking IDCT shader\n");
+     RET(ff_vk_shader_link(s, shd,
+                           ff_prores_idct_comp_spv_data,
+                           ff_prores_idct_comp_spv_len, "main"));
+@@ -474,7 +544,7 @@
+     RET(ff_vk_shader_register_exec(s, pool, shd));
+ 
+ fail:
+-    return 0;
++    return err;
+ }
+ 
+ static void vk_decode_prores_uninit(FFVulkanDecodeShared *ctx)
+@@ -485,6 +555,7 @@
+     ff_vk_shader_free(&ctx->s, &pv->idct);
+ 
+     av_refstruct_pool_uninit(&pv->metadata_pool);
++    av_refstruct_pool_uninit(&pv->packet_pool);
+ 
+     av_freep(&pv);
+ }
+--- a/libavcodec/vulkan/common.glsl
++++ b/libavcodec/vulkan/common.glsl
+@@ -248,29 +248,37 @@
+ 
+     uint64_t bits;
+     int bits_valid;
++    uint64_t cached_line;
++    uvec4 cached_words;
+ #ifdef GET_BITS_SMEM
+     uint cur_smem_pos;
+ #endif
+ };
+ 
+ #ifndef GET_BITS_SMEM
+-#define LOAD64()                                       \
+-    {                                                  \
+-        u8vec4buf ptr = u8vec4buf(gb.buf);             \
+-        uint32_t rf1 = pack32((ptr[0].v).wzyx);        \
+-        uint32_t rf2 = pack32((ptr[1].v).wzyx);        \
+-        gb.buf += 8;                                   \
+-        gb.bits = uint64_t(rf1) << 32 | uint64_t(rf2); \
+-        gb.bits_valid = 64;                            \
+-    }
+-
+-#define RELOAD32()                                                \
+-    {                                                             \
+-        u8vec4buf ptr = u8vec4buf(gb.buf);                        \
+-        uint32_t rf = pack32((ptr[0].v).wzyx);                    \
+-        gb.buf += 4;                                              \
++#define RELOAD32() \
++    { \
++        uint64_t line = gb.buf & ~uint64_t(15); \
++        if (line != gb.cached_line) { \
++            gb.cached_words = u32vec4buf(line)[0].v; \
++            gb.cached_line = line; \
++        } \
++        uint32_t rf = reverse4(gb.cached_words[(uint(gb.buf) & 15u) >> 2]); \
++        gb.buf += 4; \
+         gb.bits = uint64_t(rf) << (32 - gb.bits_valid) | gb.bits; \
+-        gb.bits_valid += 32;                                      \
++        gb.bits_valid += 32; \
++    }
++#define LOAD64() \
++    { \
++        gb.bits = 0; \
++        gb.bits_valid = 0; \
++        gb.cached_line = ~uint64_t(0); \
++        uint offset = uint(gb.buf) & 3u; \
++        gb.buf -= offset; \
++        RELOAD32(); \
++        gb.bits <<= offset << 3; \
++        gb.bits_valid -= int(offset << 3); \
++        RELOAD32(); \
+     }
+ #else /* GET_BITS_SMEM */
+ shared u32vec4 gb_storage[gl_WorkGroupSize.x*gl_WorkGroupSize.y*gl_WorkGroupSize.z*GET_BITS_SMEM];
+--- a/libavcodec/vulkan/prores_vld.comp.glsl
++++ b/libavcodec/vulkan/prores_vld.comp.glsl
+@@ -21,7 +21,7 @@
+ 
+ /* Bitstream prefetch depth in 16-byte lines, set by the host */
+ layout (constant_id = 1) const uint smem_lines = 4;
+-#define GET_BITS_SMEM smem_lines
++// iMacLink compatibility probe: direct global reads instead of shared prefetch.
+ #include "common.glsl"
+ 
+ layout (constant_id = 0) const bool interlaced = false;
+--- a/libavutil/hwcontext_vulkan.c
++++ b/libavutil/hwcontext_vulkan.c
+@@ -20,6 +20,9 @@
+ 
+ #define VK_NO_PROTOTYPES
+ #define VK_ENABLE_BETA_EXTENSIONS
++#ifdef __APPLE__
++#define VK_USE_PLATFORM_METAL_EXT
++#endif
+ 
+ #ifdef _WIN32
+ #include <windows.h> /* Included to prevent conflicts with CreateSemaphore */
+@@ -708,7 +711,7 @@
+                                                                const char *pName);
+ #endif
+ 
+-static int load_libvulkan(AVHWDeviceContext *ctx)
++static int load_libvulkan(AVHWDeviceContext *ctx, AVDictionary *opts)
+ {
+     VulkanDevicePriv *p = ctx->hwctx;
+     AVVulkanDeviceContext *hwctx = &p->p;
+@@ -729,7 +732,15 @@
+ #endif
+     };
+ 
+-    for (int i = 0; i < FF_ARRAY_ELEMS(lib_names); i++) {
++    const AVDictionaryEntry *library = av_dict_get(opts, "library_path", NULL, 0);
++    if (library) {
++        p->libvulkan = dlopen(library->value, RTLD_NOW | RTLD_LOCAL);
++        if (!p->libvulkan) {
++            av_log(ctx, AV_LOG_ERROR, "Unable to open selected Vulkan library: %s\n", dlerror());
++            return AVERROR_UNKNOWN;
++        }
++    }
++    for (int i = 0; !p->libvulkan && i < FF_ARRAY_ELEMS(lib_names); i++) {
+         p->libvulkan = dlopen(lib_names[i], RTLD_NOW | RTLD_LOCAL);
+         if (p->libvulkan)
+             break;
+@@ -1288,7 +1299,7 @@
+     };
+ 
+     if (!hwctx->get_proc_addr) {
+-        err = load_libvulkan(ctx);
++        err = load_libvulkan(ctx, opts);
+         if (err < 0)
+             return err;
+     }
+@@ -2784,6 +2795,20 @@
+ #endif
+     };
+ 
++#ifdef __APPLE__
++    VkExportMetalObjectCreateInfoEXT metal_event = {
++        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
++        .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_SHARED_EVENT_BIT_EXT,
++    };
++    if (getenv("IMACLINK_VK_EXPORT_EVENT")) {
++        for (int i = 0; i < hwctx->nb_enabled_dev_extensions; i++)
++            if (!strcmp(hwctx->enabled_dev_extensions[i], "VK_EXT_metal_objects")) {
++                ff_vk_link_struct(&sem_type_info, &metal_event);
++                break;
++            }
++    }
++#endif
++
+     /* Check if exporting is supported before chaining any structs */
+     if (p->ext_sem_props_opaque.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) {
+         if (p->vkctx.extensions & (FF_VK_EXT_EXTERNAL_WIN32_SEM | FF_VK_EXT_EXTERNAL_FD_SEM))
