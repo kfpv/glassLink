@@ -41,7 +41,7 @@ tar -xzf ffmpeg.tar.gz --strip-components=1 -C FFmpeg-master
 patch -d FFmpeg-master -p1 -t -N < "$root/App/tools/tests/ffmpeg_prores_moltenvk.patch"
 cd ffmpeg-x86-build
 ../FFmpeg-master/configure --arch=x86_64 --target-os=darwin --enable-cross-compile --cc=clang \
-  --disable-autodetect --disable-everything --disable-doc --disable-x86asm --disable-network \
+  --disable-debug --disable-autodetect --disable-everything --disable-doc --disable-x86asm --disable-network \
   --disable-programs --enable-vulkan --enable-decoder=prores --enable-hwaccel=prores_vulkan \
   --extra-cflags='-arch x86_64 -mmacosx-version-min=13.0 -I../MoltenVK/MoltenVK/include' \
   --extra-ldflags='-arch x86_64 -mmacosx-version-min=13.0' \
