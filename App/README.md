@@ -6,14 +6,15 @@ Raw synthetic transport can sustain 5K60. Whole-desktop capture cadence remains 
 
 ## Build and install
 
-Install Xcode, CMake and Python 3. From the repository root, build the pinned Intel ProRes dependencies and then build the universal app:
+1. On the MacBook, install Xcode 26 or newer, CMake, and Python 3. The iMac only needs the built app. Open Xcode once to finish setup. In **Xcode → Settings → Locations**, select Xcode under **Command Line Tools**.
+2. In **Xcode → Settings → Accounts**, add your Apple Account. Select your team, choose **Manage Certificates**, and create an **Apple Development** certificate if you don't already have one.
+3. Download and unzip the source archive, open Terminal in its folder, and run:
 
-```sh
-bash App/tools/build-prores-deps.sh
-bash App/build.sh
-```
+   ```sh
+   bash App/build.sh
+   ```
 
-The app build uses a local Apple Development signing identity. Set `GLASSLINK_SIGNING_IDENTITY` to choose one explicitly. Use the same identity for subsequent installs to preserve macOS permissions. The app supports macOS 13 or later.
+The first run downloads and builds the pinned Intel ProRes dependencies. It then builds and signs `build/glassLink.app` for Intel and Apple Silicon. Build once and copy the same app to both Macs. If Xcode lists multiple identities, set `GLASSLINK_SIGNING_IDENTITY` to select one. Use the same team for updates so macOS can recognize the app and Bluetooth helper.
 
 Builds reuse unchanged native objects and driver packages. Swift uses incremental compilation with persistent per-file dependency and object files for each architecture. Resources and signing are rebuilt when needed. The default is two Swift compiler jobs; set `GLASSLINK_BUILD_JOBS` between 1 and 16 to change it. Keep `build/arm64`, `build/x86_64`, and `build/incremental-build.json` to retain the caches. Removing `build` forces a clean build.
 
@@ -21,11 +22,13 @@ The builder signs and verifies a staged bundle, then atomically exchanges it wit
 
 Install the matching `build/glassLink.app` in `/Applications` on both computers and launch both apps normally. A short setup assistant runs on first launch: the MacBook picks Sends, the iMac picks Displays, then optional extras. Connect the Thunderbolt cable. Afterwards glassLink lives in the menu bar; its panel holds the everyday controls and Settings (⌘,) the rest. Bonjour and scoped link-local IPv6 avoid manual IP entry; Settings → Advanced allows an override. The UI is SwiftUI in `App/Sources/UI`: views read `LinkUIState` and send `LinkIntent`, which `LinkApp` projects and handles.
 
+If macOS asks you to verify the copy you built and transferred, try opening it once. Then open **System Settings → Privacy & Security** and use **Open Anyway** if macOS offers it. Do this only for your own intact build. The exception applies to launching the app. Helper and extension approval still follow their own signing requirements. [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445)
+
 Screen Recording approval is required on the sender. Drag the app icon shown in setup (or Settings → Permissions) into System Settings if needed, enable it, and accept the additional first-use Allow prompt. Restart when macOS requests it. The receiver does not require Screen Recording permission.
 
 Speaker and microphone sharing use the bundled native duplex audio driver on the MacBook. Enabling them can request its normal administrator installer. No BlackHole dependency exists. Microphone capture requires Microphone approval on the iMac. Native output volume, mute and input gain synchronize with the physical iMac controls. Turning off sharing restores the previous system devices.
 
-Camera transport works after Camera approval on the iMac. Native camera exposure requires System Extension signing that Apple's Personal Team cannot provide. The app explains that restriction instead of presenting a failed activation as working. A qualified signed build is needed; no security overrides are installed.
+Camera sharing requires Camera approval on the iMac and OBS Virtual Camera on the MacBook. The build also includes the native camera extension. Activating that extension requires Apple’s System Extension entitlement and provisioning, which Personal Team signing does not supply.
 
 Brightness controls the actual iMac backlight through a separate connection. Brightness keys can route to the iMac when the pointer is on the virtual display, after Accessibility approval. This is separate from the macOS Displays slider, which the tested virtual-display API cannot expose.
 

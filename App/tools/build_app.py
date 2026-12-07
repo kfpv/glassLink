@@ -25,6 +25,9 @@ GPU_LIBRARIES = [FF_BUILD/'libavcodec/libavcodec.a', FF_BUILD/'libavutil/libavut
 MOLTENVK = GPU_DEPS/'MoltenVK/MoltenVK/dylib/macOS/libMoltenVK.dylib'
 GPU_HEADERS = [FF_SOURCE/'libavcodec/avcodec.h', FF_SOURCE/'libavutil/hwcontext_vulkan.h', FF_BUILD/'libavutil/avconfig.h']
 
+PRORES_INPUTS = [*GPU_LIBRARIES, MOLTENVK, *GPU_HEADERS]
+PRORES_BUILD = ROOT/'App/tools/build-prores-deps.sh'
+
 def pin_toolchain():
     # Bare `xcrun --show-sdk-path` can resolve to the Command Line Tools SDK even when
     # xcode-select points at Xcode; an older Xcode linker then rejects that SDK's .tbd
@@ -46,7 +49,7 @@ def inputs():
     for folder in ['Sources', 'Resources', 'Drivers', 'tools/bluetooth']:
         paths += [p for p in (ROOT/'App'/folder).rglob('*') if p.is_file()
                   and '__pycache__' not in p.parts and 'node_modules' not in p.parts and p.name != '.DS_Store']
-    paths += [*GPU_LIBRARIES, MOLTENVK, *GPU_HEADERS, ROOT/"App/tools/tests/ffmpeg_prores_moltenvk.patch"]
+    paths += [*PRORES_INPUTS, PRORES_BUILD, ROOT/'App/tools/tests/ffmpeg_prores_moltenvk.patch']
     return paths
 
 def run(args, **kwargs):
@@ -74,9 +77,10 @@ def main():
         state = json.loads(STATE.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         state = {}
-    fingerprint = digest(inputs())
     if '--check' in sys.argv:
-        if state.get('published_inputs') != fingerprint:
+        if not all(path.is_file() for path in PRORES_INPUTS):
+            raise SystemExit('Build glassLink with bash App/build.sh before checking it.')
+        if state.get('published_inputs') != digest(inputs()):
             raise RuntimeError('Sources changed since the last successful published build')
         run(['codesign', '--verify', '--deep', '--strict', BUILD/'glassLink.app'])
         return
@@ -86,10 +90,15 @@ def main():
             if '"Apple Development:' in line:
                 identity = line.split()[1]; break
     if not identity or identity == '-':
-        raise RuntimeError('A development signing identity is required to preserve permissions')
+        raise SystemExit('Create an Apple Development certificate in Xcode → Settings → Accounts → Manage Certificates, then run this command again.')
     jobs = int(os.environ.get('GLASSLINK_BUILD_JOBS', '2'))
     if not 1 <= jobs <= 16:
         raise RuntimeError('GLASSLINK_BUILD_JOBS must be between 1 and 16')
+    if not all(path.is_file() for path in PRORES_INPUTS):
+        if not shutil.which('cmake'):
+            raise SystemExit('Install CMake before building the Intel ProRes dependencies.')
+        run(['bash', PRORES_BUILD])
+    fingerprint = digest(inputs())
     profiles = [pathlib.Path(os.environ[name]).resolve() for name in ['GLASSLINK_APP_PROFILE', 'GLASSLINK_CAMERA_PROFILE'] if os.environ.get(name)]
     configuration = json.dumps({'sdk': output(['xcrun', '--show-sdk-path']),
         'swift': output(['xcrun', 'swiftc', '--version']),
